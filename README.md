@@ -13,13 +13,14 @@ data. Nothing is traded for real.
 
 Most pump.fun coins die, but a coin that has already risen hard in a short
 window while its creator has not sold a single token tends to keep rising for
-the next few hundred slots. The main sleeve buys exactly that shape, once per
-coin:
+the next few hundred slots. The main sleeve buys exactly that shape:
 
 - **Entry:** price up at least 55% over the last 95 slots, creator has never
   sold, coin younger than 6,000 slots, at least 3 SOL of real quote reserves
   (so the 1%-of-reserve order cap allows a meaningful stake), not more than
-  25% below its peak. Stake is the full size cap, at most 0.5 SOL.
+  25% below its peak. Stake is the full size cap, at most 0.5 SOL per order
+  and at most six orders per coin while the signal keeps firing, which
+  concentrates stake on the strongest movers.
 - **Exit:** about 350 slots after entry, earlier if the creator sells or the
   position is down 45%. No take-profit — the tail winners pay for the losers.
 - **Guardrail sleeve:** tiny 0.012 SOL probes keep the distinct-coin count on

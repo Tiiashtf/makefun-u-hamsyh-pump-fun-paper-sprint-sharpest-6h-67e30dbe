@@ -5,8 +5,10 @@ risen hard in a short window while its creator has not sold a single token is
 still, on the dev window, more likely to keep rising for the next few hundred
 slots than to reverse. So the main sleeve buys exactly that shape -- a >=55%
 rise over the last 95 slots, creator still holding, real reserves of at least
-3 SOL so the 1%-of-reserve size cap allows a meaningful stake -- once per
-coin, at the full size cap (at most 0.5 SOL), and sells about 350 slots later,
+3 SOL so the 1%-of-reserve size cap allows a meaningful stake -- at the full
+size cap (at most 0.5 SOL per order, at most six orders per coin while the
+signal keeps firing on consecutive batches, which concentrates stake on the
+strongest movers), and sells about 350 slots later,
 earlier if the creator sells or the position is down 45%. No take-profit: the
 tail winners pay for the losers, and capping them cost more than it saved in
 every local test. A second, tiny sleeve exists only to satisfy the guardrail
@@ -37,6 +39,7 @@ MIN_MOMENTUM = 0.55      # required rise over that window
 MAX_AGE_SLOTS = 6000     # only young coins: the edge decays with age
 MIN_REAL_SOL = 3.0       # real quote reserves; sets the size cap floor
 MAX_STAKE = SOL // 2     # 0.5 SOL, and never above the harness size cap
+MAX_ORDERS_PER_COIN = 6  # main-sleeve orders per coin, filled plus pending
 MAX_DRAWDOWN_FROM_PEAK = 0.25
 MIN_TRADES = 8
 HOLD_SLOTS = 350
@@ -73,7 +76,8 @@ class Coin:
 
 coins = {}
 positions_meta = {}   # mint -> {"entry_slot", "filler", "sell_pending"}
-main_done = set()     # mints the main sleeve has filled on (once per coin)
+main_done = set()     # mints the main sleeve has filled on
+main_orders = {}      # mint -> main-sleeve orders filled so far
 filler_done = set()   # mints the filler sleeve has filled on
 traded = set()        # distinct mints with a filled buy (guardrail pace)
 buy_cooldown_until = {}
@@ -135,13 +139,14 @@ def observe(state, batch):
             traded.add(mint)
             meta = positions_meta.setdefault(
                 mint, {"entry_slot": fill["slot"], "filler": False, "sell_pending": False})
-            meta["entry_slot"] = fill["slot"]
             if int(fill["quote_lamports"]) <= FILLER_STAKE:
-                meta["filler"] = True
+                if mint not in main_done:
+                    meta["filler"] = True
                 filler_done.add(mint)
             else:
                 meta["filler"] = False
                 main_done.add(mint)
+                main_orders[mint] = main_orders.get(mint, 0) + 1
         elif fill["side"] == "sell":
             meta = positions_meta.get(mint)
             if meta is not None:
@@ -189,8 +194,12 @@ def exit_orders(state, slot):
 def main_candidates(state, slot, touched):
     found = []
     for mint in dict.fromkeys(touched):
-        if mint in main_done or mint in state.positions:
+        pending = sum(1 for p in state.pending.values()
+                      if p.order["side"] == "buy" and p.order["mint"] == mint)
+        if main_orders.get(mint, 0) + pending >= MAX_ORDERS_PER_COIN:
             continue
+        if mint in state.positions and mint not in main_done:
+            continue  # a filler probe is open; do not stack the main sleeve on it
         if slot < buy_cooldown_until.get(mint, -1):
             continue
         coin = coins.get(mint)
@@ -260,15 +269,20 @@ def on_batch(state, batch):
     tx_fee = state.tx_fee_lamports()
 
     for mint in main_candidates(state, slot, touched):
-        if slots_free <= 0 or len(orders) >= caps["max_orders_per_batch"]:
-            break
+        already_open = mint in state.positions or any(
+            p.order["side"] == "buy" and p.order["mint"] == mint
+            for p in state.pending.values()) or any(
+            o["side"] == "buy" and o["mint"] == mint for o in orders)
+        if (slots_free <= 0 and not already_open) or len(orders) >= caps["max_orders_per_batch"]:
+            continue
         amount = min(state.max_buy_lamports(mint), MAX_STAKE)
         if amount < SOL // 100 or free_cash < amount + tx_fee:
             continue
         orders.append({"side": "buy", "mint": mint, "quote_lamports": amount,
                        "max_slippage_bps": BUY_SLIPPAGE_BPS})
         free_cash -= amount + tx_fee
-        slots_free -= 1
+        if not already_open:
+            slots_free -= 1
 
     if slots_free > 0 and len(orders) < caps["max_orders_per_batch"]:
         mint = filler_candidate(state, slot, touched)
